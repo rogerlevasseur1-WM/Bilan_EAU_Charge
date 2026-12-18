@@ -4,6 +4,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import datetime
+import io
 
 # --- 1. CONFIGURATION DE LA PAGE ---
 st.set_page_config(layout="wide", page_title="Simulateur Bilan Hydrique & Charges V26")
@@ -55,6 +56,18 @@ if 'main_results' not in st.session_state: st.session_state['main_results'] = No
 
 # --- 4. BARRE LATÉRALE (PARAMÈTRES GLOBAUX) ---
 with st.sidebar:
+    st.markdown("---")
+    st.header("💾 Projet (Excel)")
+
+uploaded_xlsx = st.file_uploader("Charger un projet (.xlsx)", type=["xlsx"])
+if uploaded_xlsx is not None and st.button("Appliquer le fichier chargé"):
+    try:
+        data_xls = import_project_from_excel(uploaded_xlsx)
+        st.session_state["loaded_excel"] = data_xls
+        st.success("Projet chargé ! Vérifiez les onglets.")
+        st.rerun()
+    except Exception as e:
+        st.error(f"Erreur de lecture : {e}")
     st.header("1. Paramètres du Projet")
     nom_projet = st.text_input("Nom du Projet", "Mine Site Nord")
     annee_depart = st.number_input("Année de départ", value=2026, step=1)
@@ -117,7 +130,26 @@ def get_capacite_traitement_par_annee(df_cap, annee):
     if actives.empty:
         return 0.0
     return float(actives.iloc[-1]["Capacité (m³/j)"])
+    
+def export_project_to_excel(meta_dict, df_meteo, df_cont, df_zones, df_cap):
+    """Génère un classeur Excel (.xlsx) en mémoire contenant tout le projet."""
+    buffer = io.BytesIO()
+    df_meta = pd.DataFrame([
+        {"Paramètre": k, "Valeur": v} for k, v in meta_dict.items()
+    ])
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_meta.to_excel(writer, sheet_name="Parametres", index=False)
+        df_meteo.to_excel(writer, sheet_name="Meteo", index=False)
+        df_cont.to_excel(writer, sheet_name="Contaminants", index=False)
+        df_zones.to_excel(writer, sheet_name="Zones", index=False)
+        df_cap.to_excel(writer, sheet_name="Capacite", index=False)
+    return buffer.getvalue()
 
+def import_project_from_excel(uploaded_file):
+    """Lit un classeur Excel sauvegardé et retourne les tables du projet."""
+    xls = pd.ExcelFile(uploaded_file, engine="openpyxl")
+    sheets = {name: pd.read_excel(xls, sheet_name=name) for name in xls.sheet_names}
+    return sheets
 # --- 6. MOTEUR DE CALCUL GÉNÉRIQUE (HYDRO + N CONTAMINANTS) ---
 def run_simulation(years, df_zones, df_cap, contaminants_list, start_year=2026, seed=None):
     if seed is not None:
@@ -391,6 +423,32 @@ with tab_bilan:
         fig_evol.update_yaxes(title_text="Capacité traitement (m³/j)", secondary_y=True)
         st.plotly_chart(fig_evol, use_container_width=True)
 
+      st.divider()
+        st.markdown("#### 💾 Sauvegarder la configuration du projet")
+        meta_export = {
+            "nom_projet": nom_projet,
+            "annee_depart": annee_depart,
+            "horizon_annees": horizon_annees,
+            "vol_min": vol_min,
+            "seuil_debordement": seuil_debordement,
+            "surface_plan_eau": surface_plan_eau,
+            "melt_rate": melt_rate,
+            "autres_apports": autres_apports,
+            "autres_pertes": autres_pertes,
+            "debut_trait_nom": debut_trait_nom,
+            "fin_trait_nom": fin_trait_nom,
+            "majoration_pluie": majoration_pluie,
+        }
+        excel_bytes = export_project_to_excel(
+            meta_export, edited_meteo, edited_cont, edited_zones, edited_cap
+        )
+        st.download_button(
+            label="📥 Télécharger le projet (.xlsx)",
+            data=excel_bytes,
+            file_name=f"{nom_projet.replace(' ', '_')}_Bilan_EAU.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
     # --- B. SIMULATION PRINCIPALE ---
     with subtab_sim:
         st.markdown(f"#### 🚀 Simulation Dynamique Eau & Charges ({horizon_annees} ans)")
@@ -434,7 +492,6 @@ with tab_bilan:
             fig.add_hline(y=seuil_debordement, line_color="red", line_dash="dash", annotation_text="Seuil Débordement", secondary_y=False)
             fig.update_layout(height=480, title=f"Évolution du volume d'eau — {nom_projet} ({annee_depart}–{annee_depart+horizon_annees})", margin=dict(l=20, r=20, t=40, b=20))
             st.plotly_chart(fig, use_container_width=True)
-            
             c1, c2, c3, c4 = st.columns(4)
             c1.info(f"Vol Max: {res['vol_max']:,.0f} m³")
             c2.info(f"Moy. Traitée: {res['vol_moy_an']:,.0f} m³/an")
