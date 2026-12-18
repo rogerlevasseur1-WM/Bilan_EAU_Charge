@@ -6,7 +6,7 @@ from plotly.subplots import make_subplots
 import datetime
 
 # --- 1. CONFIGURATION DE LA PAGE ---
-st.set_page_config(layout="wide", page_title="Simulateur Bilan Hydrique & Charges V25")
+st.set_page_config(layout="wide", page_title="Simulateur Bilan Hydrique & Charges V26")
 
 # --- 2. CSS "INVISIBLE" POUR L'IMPRESSION ---
 st.markdown("""
@@ -33,20 +33,20 @@ st.markdown("""
     font-weight: 600;
 }
 .report-value {
-    font-size: 1.1rem;
+    font-size: 1.05rem;
     font-weight: bold;
     color: #212529;
 }
 .report-unit {
-    font-size: 0.9rem;
+    font-size: 0.85rem;
     color: #495057;
     font-weight: normal;
 }
 </style>
 """, unsafe_allow_html=True)
 
-st.title("💧 Simulateur Bilan Hydrique & Charges V25")
-st.caption("Version 25 : Multi-zones évolutives, Capacité dynamique & Bilan de masse (MES, NH₃-N, Métaux)")
+st.title("💧 Simulateur Bilan Hydrique & Charges V26")
+st.caption("Version 26 : Multi-zones évolutives, Capacité dynamique & Contaminants 100 % personnalisables")
 
 # --- 3. INITIALISATION MÉMOIRE ---
 if 'mc_done' not in st.session_state: st.session_state['mc_done'] = False
@@ -80,12 +80,7 @@ with st.sidebar:
     debut_trait = mois_options[debut_trait_nom]
     fin_trait = mois_options[fin_trait_nom]
 
-    st.header("2. Objectifs / Seuils Qualité")
-    lim_mes = st.number_input("Seuil MES (mg/L)", value=15.0, step=1.0)
-    lim_nh3 = st.number_input("Seuil NH₃-N (mg/L)", value=5.0, step=0.5)
-    lim_met = st.number_input("Seuil Métaux tot. (mg/L)", value=0.5, step=0.1)
-
-    st.header("3. Météo")
+    st.header("2. Météo")
     majoration_pluie = st.slider("Ajustement Pluie (%)", -50, 50, 0)
     
     default_data = {
@@ -102,9 +97,8 @@ with st.sidebar:
     MOYENNES_EVAP = edited_meteo["Evap (mm/j)"].values
     MOYENNES_TEMP = edited_meteo["Temp (°C)"].values
 
-# --- 5. FONCTIONS UTILITAIRES D'ÉVOLUTION ---
+# --- 5. FONCTIONS UTILITAIRES ---
 def get_surface_zone_par_annee(row, annee):
-    """Calcule la surface d'une zone (m²) pour une année donnée (évolution linéaire)."""
     a_deb = int(row["Année Début"])
     a_fin = int(row["Année Fin"])
     s_deb = float(row["Surface Début (ha)"]) * 10000.0
@@ -118,15 +112,14 @@ def get_surface_zone_par_annee(row, annee):
     return s_deb + ratio * (s_fin - s_deb)
 
 def get_capacite_traitement_par_annee(df_cap, annee):
-    """Retourne la capacité de traitement (m³/j) active pour une année donnée (par paliers)."""
     df_sorted = df_cap.sort_values("Année")
     actives = df_sorted[df_sorted["Année"] <= annee]
     if actives.empty:
         return 0.0
     return float(actives.iloc[-1]["Capacité (m³/j)"])
 
-# --- 6. MOTEUR DE CALCUL MULTI-ZONES + BILAN DE MASSE (CSTR) ---
-def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
+# --- 6. MOTEUR DE CALCUL GÉNÉRIQUE (HYDRO + N CONTAMINANTS) ---
+def run_simulation(years, df_zones, df_cap, contaminants_list, start_year=2026, seed=None):
     if seed is not None:
         np.random.seed(seed)
         
@@ -143,42 +136,35 @@ def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
     temp_simulee = temp_base + np.random.normal(0, 3, n_days)
     evap_simulee_mm = np.array([MOYENNES_EVAP[m] for m in months_idx])
     
-    # Pré-calcul par année unique (volumes + facteurs de masse par zone)
     unique_years = np.unique(years_arr)
+    zones_list = df_zones.to_dict('records')
+    
+    # Pré-calcul annuel
     surface_totale_par_an = {}
     surface_eff_par_an = {}
     cap_par_an = {}
+    fact_cont_par_an = {c: {} for c in contaminants_list}
     
-    # Facteurs de charge par mm d'eau liquide : kg / (mm) = (1/1000 m) * (surface_m2 * C) * (mg/L / 1000)
-    # Note: 1 mg/L = 1 g/m³ = 0.001 kg/m³
-    fact_mes_par_an = {}
-    fact_nh3_par_an = {}
-    fact_met_par_an = {}
-    
-    zones_list = df_zones.to_dict('records')
-    charge_totale_zone_mes = {z["Zone"]: 0.0 for z in zones_list}
-    charge_totale_zone_nh3 = {z["Zone"]: 0.0 for z in zones_list}
-    charge_totale_zone_met = {z["Zone"]: 0.0 for z in zones_list}
+    # Suivi cumulatif par secteur et par contaminant
+    charge_zone = {c: {z["Zone"]: 0.0 for z in zones_list} for c in contaminants_list}
     
     for y in unique_years:
         s_tot = 0.0
         s_eff = 0.0
-        f_mes = 0.0
-        f_nh3 = 0.0
-        f_met = 0.0
+        f_dict = {c: 0.0 for c in contaminants_list}
         for z in zones_list:
             s_m2 = get_surface_zone_par_annee(z, y)
             s_e = s_m2 * float(z["Coeff. C"])
             s_tot += s_m2
             s_eff += s_e
-            f_mes += (s_e / 1000.0) * (float(z["MES (mg/L)"]) / 1000.0)
-            f_nh3 += (s_e / 1000.0) * (float(z["NH₃-N (mg/L)"]) / 1000.0)
-            f_met += (s_e / 1000.0) * (float(z["Métaux (mg/L)"]) / 1000.0)
+            for c in contaminants_list:
+                col_name = f"{c} (mg/L)"
+                val_mgL = float(z.get(col_name, 0.0) or 0.0)
+                f_dict[c] += (s_e / 1000.0) * (val_mgL / 1000.0)
         surface_totale_par_an[y] = s_tot
         surface_eff_par_an[y] = s_eff
-        fact_mes_par_an[y] = f_mes
-        fact_nh3_par_an[y] = f_nh3
-        fact_met_par_an[y] = f_met
+        for c in contaminants_list:
+            fact_cont_par_an[c][y] = f_dict[c]
         cap_par_an[y] = get_capacite_traitement_par_annee(df_cap, y)
 
     # Tableaux de sortie hydraulique
@@ -189,22 +175,14 @@ def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
     cap_active = np.zeros(n_days)
     surface_active_ha = np.zeros(n_days)
     
-    # Tableaux de sortie qualité & charges
-    conc_mes = np.zeros(n_days)
-    conc_nh3 = np.zeros(n_days)
-    conc_met = np.zeros(n_days)
-    charge_mes_traitee = np.zeros(n_days)
-    charge_nh3_traitee = np.zeros(n_days)
-    charge_met_traitee = np.zeros(n_days)
+    # Tableaux de sortie dynamiques par contaminant
+    conc_arrays = {c: np.zeros(n_days) for c in contaminants_list}
+    charge_arrays = {c: np.zeros(n_days) for c in contaminants_list}
+    mass_current = {c: 0.0 for c in contaminants_list}
     
     current_vol = float(vol_min)
     current_snowpack = 0.0
     overflow_count = 0
-    
-    # Masse initiale dans le bassin (on part propre à 0 kg)
-    mass_mes = 0.0
-    mass_nh3 = 0.0
-    mass_met = 0.0
     
     for i in range(n_days):
         y = years_arr[i]
@@ -233,53 +211,38 @@ def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
         evap_jour = (evap_simulee_mm[i] / 1000.0) * surface_plan_eau
         perte_autre = autres_pertes
         
-        # Apports de masse entrants (kg/j)
-        in_mes = eau_liquide * fact_mes_par_an[y]
-        in_nh3 = eau_liquide * fact_nh3_par_an[y]
-        in_met = eau_liquide * fact_met_par_an[y]
-        
-        # Suivi cumulatif par secteur (uniquement pour la ventilation finale)
-        if eau_liquide > 0:
-            for z in zones_list:
-                s_e_z = get_surface_zone_par_annee(z, y) * float(z["Coeff. C"])
-                q_z = (eau_liquide / 1000.0) * s_e_z
-                charge_totale_zone_mes[z["Zone"]] += q_z * (float(z["MES (mg/L)"]) / 1000.0)
-                charge_totale_zone_nh3[z["Zone"]] += q_z * (float(z["NH₃-N (mg/L)"]) / 1000.0)
-                charge_totale_zone_met[z["Zone"]] += q_z * (float(z["Métaux (mg/L)"]) / 1000.0)
-        
-        # Mise à jour volume et masse avant traitement (l'évaporation ne retire pas de masse)
+        # Mise à jour volume avant traitement
         current_vol += (apport - evap_jour - perte_autre)
         if current_vol < 0: current_vol = 0.0
         
-        mass_mes += in_mes
-        mass_nh3 += in_nh3
-        mass_met += in_met
-        
-        # Concentrations instantanées dans le bassin (mg/L = kg / m³ * 1000)
-        if current_vol > 0:
-            c_mes = (mass_mes / current_vol) * 1000.0
-            c_nh3 = (mass_nh3 / current_vol) * 1000.0
-            c_met = (mass_met / current_vol) * 1000.0
-        else:
-            c_mes, c_nh3, c_met = 0.0, 0.0, 0.0
-            
         # Traitement
         traitement = 0.0
         if debut_trait <= m <= fin_trait:
             surplus = max(0.0, current_vol - vol_min)
             traitement = min(cap_jour, surplus)
+            
+        # Mise à jour dynamique des N contaminants (CSTR)
+        for c in contaminants_list:
+            mass_current[c] += eau_liquide * fact_cont_par_an[c][y]
+            if current_vol > 0:
+                c_mgL = (mass_current[c] / current_vol) * 1000.0
+            else:
+                c_mgL = 0.0
+            out_kg = traitement * (c_mgL / 1000.0)
+            mass_current[c] = max(0.0, mass_current[c] - out_kg)
+            conc_arrays[c][i] = c_mgL
+            charge_arrays[c][i] = out_kg
+            
+        # Suivi cumulatif par secteur
+        if eau_liquide > 0:
+            for z in zones_list:
+                s_e_z = get_surface_zone_par_annee(z, y) * float(z["Coeff. C"])
+                q_z = (eau_liquide / 1000.0) * s_e_z
+                for c in contaminants_list:
+                    val_mgL = float(z.get(f"{c} (mg/L)", 0.0) or 0.0)
+                    charge_zone[c][z["Zone"]] += q_z * (val_mgL / 1000.0)
         
-        # Masse sortie vers l'usine de traitement (kg/j)
-        out_mes = traitement * (c_mes / 1000.0)
-        out_nh3 = traitement * (c_nh3 / 1000.0)
-        out_met = traitement * (c_met / 1000.0)
-        
-        # Retrait du volume et de la masse (borné à 0)
         current_vol = max(0.0, current_vol - traitement)
-        mass_mes = max(0.0, mass_mes - out_mes)
-        mass_nh3 = max(0.0, mass_nh3 - out_nh3)
-        mass_met = max(0.0, mass_met - out_met)
-        
         if current_vol > seuil_debordement: overflow_count += 1
             
         vol_eau[i] = current_vol
@@ -288,14 +251,7 @@ def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
         cap_active[i] = cap_jour
         surface_active_ha[i] = s_tot / 10000.0
         
-        conc_mes[i] = c_mes
-        conc_nh3[i] = c_nh3
-        conc_met[i] = c_met
-        charge_mes_traitee[i] = out_mes
-        charge_nh3_traitee[i] = out_nh3
-        charge_met_traitee[i] = out_met
-        
-    df_out = pd.DataFrame({
+    data_out = {
         "Date": dates,
         "Année": years_arr,
         "Volume": vol_eau,
@@ -304,24 +260,20 @@ def run_simulation(years, df_zones, df_cap, start_year=2026, seed=None):
         "Apport_BV": apports_bv,
         "Capacite_Active": cap_active,
         "Surface_Totale_ha": surface_active_ha,
-        "MES_mgL": conc_mes,
-        "NH3_mgL": conc_nh3,
-        "Metaux_mgL": conc_met,
-        "Charge_MES_kgj": charge_mes_traitee,
-        "Charge_NH3_kgj": charge_nh3_traitee,
-        "Charge_Metaux_kgj": charge_met_traitee
-    })
+    }
+    for c in contaminants_list:
+        data_out[f"CONC_{c}"] = conc_arrays[c]
+        data_out[f"CHARGE_{c}"] = charge_arrays[c]
+    df_out = pd.DataFrame(data_out)
     
     # Tableau récapitulatif annuel moyen par secteur (kg/an)
-    df_zones_charges = pd.DataFrame([
-        {
-            "Secteur": z["Zone"],
-            "MES (kg/an)": charge_totale_zone_mes[z["Zone"]] / years,
-            "NH₃-N (kg/an)": charge_totale_zone_nh3[z["Zone"]] / years,
-            "Métaux (kg/an)": charge_totale_zone_met[z["Zone"]] / years,
-        }
-        for z in zones_list
-    ])
+    rows_zc = []
+    for z in zones_list:
+        row_dict = {"Secteur": z["Zone"]}
+        for c in contaminants_list:
+            row_dict[f"{c} (kg/an)"] = charge_zone[c][z["Zone"]] / years
+        rows_zc.append(row_dict)
+    df_zones_charges = pd.DataFrame(rows_zc)
     
     return df_out, overflow_count, df_zones_charges
 
@@ -330,50 +282,92 @@ tab_bilan, tab_idf = st.tabs(["🌊 Bilan Hydrique & Charges", "⛈️ Gestion d
 
 with tab_bilan:
     subtab_config, subtab_sim, subtab_charges, subtab_stress, subtab_report = st.tabs([
-        "1. Zones & Évolution",
+        "1. Contaminants, Zones & Capacité",
         "2. Simulation Eau",
         "3. Charges & Qualité",
         "4. Stress Test (Monte Carlo)",
         "5. Rapport Final"
     ])
     
-    # --- A. CONFIGURATION DES ZONES ET CAPACITÉS ---
+    # --- A. CONFIGURATION DYNAMIQUE ---
     with subtab_config:
-        st.markdown("#### 🗺️ Définition des Zones du Bassin Versant & Signature Chimique")
-        st.caption("Définissez chaque secteur, son évolution de superficie dans le temps et ses concentrations moyennes d'eau de ruissellement (mg/L).")
+        st.markdown("#### 🧪 1. Catalogue des Contaminants (Dynamique)")
+        st.caption("Ajoutez ou supprimez n'importe quel paramètre (ex. Cu, Ni, Zn, Fe, As, NO₃-N, SO₄, Phosphore). Les colonnes du tableau des zones et les graphiques s'ajustent automatiquement.")
         
-        default_zones = pd.DataFrame([
-            {"Zone": "Fosse principale", "Année Début": annee_depart, "Année Fin": annee_depart + 10, "Surface Début (ha)": 25.0, "Surface Fin (ha)": 65.0, "Coeff. C": 0.90, "MES (mg/L)": 80.0, "NH₃-N (mg/L)": 12.0, "Métaux (mg/L)": 1.2},
-            {"Zone": "Halde à stériles", "Année Début": annee_depart, "Année Fin": annee_depart + 12, "Surface Début (ha)": 15.0, "Surface Fin (ha)": 55.0, "Coeff. C": 0.70, "MES (mg/L)": 45.0, "NH₃-N (mg/L)": 4.0, "Métaux (mg/L)": 2.5},
-            {"Zone": "Aire de minerai / Usine", "Année Début": annee_depart, "Année Fin": annee_depart + 1, "Surface Début (ha)": 12.0, "Surface Fin (ha)": 12.0, "Coeff. C": 0.85, "MES (mg/L)": 60.0, "NH₃-N (mg/L)": 8.0, "Métaux (mg/L)": 1.8},
-            {"Zone": "Secteur naturel / Non touché", "Année Début": annee_depart, "Année Fin": annee_depart + 15, "Surface Début (ha)": 118.0, "Surface Fin (ha)": 38.0, "Coeff. C": 0.35, "MES (mg/L)": 5.0, "NH₃-N (mg/L)": 0.2, "Métaux (mg/L)": 0.05},
+        default_cont = pd.DataFrame([
+            {"Paramètre": "MES", "Seuil cible (mg/L)": 15.0},
+            {"Paramètre": "NH₃-N", "Seuil cible (mg/L)": 5.0},
+            {"Paramètre": "NO₃-N", "Seuil cible (mg/L)": 10.0},
+            {"Paramètre": "Cu", "Seuil cible (mg/L)": 0.3},
+            {"Paramètre": "Zn", "Seuil cible (mg/L)": 0.5},
         ])
-        
-        edited_zones = st.data_editor(
-            default_zones,
+        edited_cont = st.data_editor(
+            default_cont,
             num_rows="dynamic",
             use_container_width=True,
-            key="editor_zones",
+            key="editor_contaminants",
             column_config={
-                "Coeff. C": st.column_config.NumberColumn(min_value=0.0, max_value=1.0, step=0.05, format="%.2f"),
-                "Année Début": st.column_config.NumberColumn(step=1, format="%d"),
-                "Année Fin": st.column_config.NumberColumn(step=1, format="%d"),
-                "MES (mg/L)": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.1f"),
-                "NH₃-N (mg/L)": st.column_config.NumberColumn(min_value=0.0, step=0.5, format="%.1f"),
-                "Métaux (mg/L)": st.column_config.NumberColumn(min_value=0.0, step=0.1, format="%.2f"),
+                "Seuil cible (mg/L)": st.column_config.NumberColumn(min_value=0.0, step=0.1, format="%.3f"),
             }
         )
         
-        st.divider()
-        st.markdown("#### ⚙️ Évolution de la Capacité de Traitement (Paliers)")
-        st.caption("Ajoutez les années où l'usine de traitement est agrandie ou modulée.")
+        # Nettoyage de la liste active des contaminants
+        contaminants_actifs = [str(x).strip() for x in edited_cont["Paramètre"].dropna().tolist() if str(x).strip() != ""]
+        seuils_cont = {}
+        for _, r in edited_cont.iterrows():
+            nom_c = str(r["Paramètre"]).strip()
+            if nom_c:
+                seuils_cont[nom_c] = float(r["Seuil cible (mg/L)"] or 0.0)
         
+        st.divider()
+        st.markdown("#### 🗺️ 2. Zones du Bassin Versant & Concentrations par Secteur")
+        st.caption("Définissez l'évolution des superficies dans le temps et les concentrations moyennes de ruissellement (mg/L) pour chaque contaminant actif.")
+        
+        base_zones = [
+            {"Zone": "Fosse principale", "Année Début": annee_depart, "Année Fin": annee_depart + 10, "Surface Début (ha)": 25.0, "Surface Fin (ha)": 65.0, "Coeff. C": 0.90},
+            {"Zone": "Halde à stériles", "Année Début": annee_depart, "Année Fin": annee_depart + 12, "Surface Début (ha)": 15.0, "Surface Fin (ha)": 55.0, "Coeff. C": 0.70},
+            {"Zone": "Aire de minerai / Usine", "Année Début": annee_depart, "Année Fin": annee_depart + 1, "Surface Début (ha)": 12.0, "Surface Fin (ha)": 12.0, "Coeff. C": 0.85},
+            {"Zone": "Secteur naturel / Non touché", "Année Début": annee_depart, "Année Fin": annee_depart + 15, "Surface Début (ha)": 118.0, "Surface Fin (ha)": 38.0, "Coeff. C": 0.35},
+        ]
+        # Valeurs par défaut réalistes pour quelques noms courants
+        defaults_mgL = {
+            "MES": [80.0, 45.0, 60.0, 5.0],
+            "NH₃-N": [12.0, 4.0, 8.0, 0.2],
+            "NO₃-N": [18.0, 6.0, 5.0, 0.5],
+            "Cu": [0.4, 0.8, 0.5, 0.01],
+            "Zn": [0.6, 1.5, 0.7, 0.02],
+        }
+        df_zones_init = pd.DataFrame(base_zones)
+        for c in contaminants_actifs:
+            col_name = f"{c} (mg/L)"
+            if c in defaults_mgL:
+                df_zones_init[col_name] = defaults_mgL[c]
+            else:
+                df_zones_init[col_name] = 0.0
+        
+        col_cfg = {
+            "Coeff. C": st.column_config.NumberColumn(min_value=0.0, max_value=1.0, step=0.05, format="%.2f"),
+            "Année Début": st.column_config.NumberColumn(step=1, format="%d"),
+            "Année Fin": st.column_config.NumberColumn(step=1, format="%d"),
+        }
+        for c in contaminants_actifs:
+            col_cfg[f"{c} (mg/L)"] = st.column_config.NumberColumn(min_value=0.0, step=0.1, format="%.2f")
+            
+        edited_zones = st.data_editor(
+            df_zones_init,
+            num_rows="dynamic",
+            use_container_width=True,
+            key="editor_zones",
+            column_config=col_cfg
+        )
+        
+        st.divider()
+        st.markdown("#### ⚙️ 3. Évolution de la Capacité de Traitement (Paliers)")
         default_cap = pd.DataFrame([
             {"Année": annee_depart, "Capacité (m³/j)": 3500, "Note": "Phase 1 - Initial"},
             {"Année": annee_depart + 5, "Capacité (m³/j)": 5000, "Note": "Phase 2 - Ajout module"},
             {"Année": annee_depart + 10, "Capacité (m³/j)": 6500, "Note": "Phase 3 - Agrandissement"},
         ])
-        
         edited_cap = st.data_editor(
             default_cap,
             num_rows="dynamic",
@@ -387,25 +381,12 @@ with tab_bilan:
 
         annees_apercu = list(range(annee_depart, annee_depart + horizon_annees + 1))
         fig_evol = make_subplots(specs=[[{"secondary_y": True}]])
-        
         for _, row in edited_zones.iterrows():
             surfs_ha = [get_surface_zone_par_annee(row, y) / 10000.0 for y in annees_apercu]
-            fig_evol.add_trace(
-                go.Bar(x=annees_apercu, y=surfs_ha, name=f"{row['Zone']} (ha)"),
-                secondary_y=False
-            )
-        
+            fig_evol.add_trace(go.Bar(x=annees_apercu, y=surfs_ha, name=f"{row['Zone']} (ha)"), secondary_y=False)
         caps_apercu = [get_capacite_traitement_par_annee(edited_cap, y) for y in annees_apercu]
-        fig_evol.add_trace(
-            go.Scatter(x=annees_apercu, y=caps_apercu, name="Capacité traitement (m³/j)", mode="lines+markers", line=dict(color="black", width=3, shape="hv")),
-            secondary_y=True
-        )
-        fig_evol.update_layout(
-            barmode="stack",
-            height=400,
-            title="Aperçu de l'évolution des surfaces par zone & capacité de traitement",
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-        )
+        fig_evol.add_trace(go.Scatter(x=annees_apercu, y=caps_apercu, name="Capacité traitement (m³/j)", mode="lines+markers", line=dict(color="black", width=3, shape="hv")), secondary_y=True)
+        fig_evol.update_layout(barmode="stack", height=380, title="Aperçu : Surfaces par zone & Capacité de traitement", legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
         fig_evol.update_yaxes(title_text="Surface totale (ha)", secondary_y=False)
         fig_evol.update_yaxes(title_text="Capacité traitement (m³/j)", secondary_y=True)
         st.plotly_chart(fig_evol, use_container_width=True)
@@ -414,28 +395,35 @@ with tab_bilan:
     with subtab_sim:
         st.markdown(f"#### 🚀 Simulation Dynamique Eau & Charges ({horizon_annees} ans)")
         if st.button("Lancer Simulation", type="primary"):
-            with st.spinner('Calcul hydraulique et bilan de masse en cours...'):
-                df_res, jours_debord, df_zc = run_simulation(
-                    years=horizon_annees,
-                    df_zones=edited_zones,
-                    df_cap=edited_cap,
-                    start_year=annee_depart
-                )
-                st.session_state['main_results'] = {
-                    "vol_max": df_res["Volume"].max(),
-                    "vol_moy_an": df_res["Traitement"].sum() / horizon_annees,
-                    "jours_debord": jours_debord,
-                    "surface_fin_ha": df_res["Surface_Totale_ha"].iloc[-1],
-                    "cap_fin": df_res["Capacite_Active"].iloc[-1],
-                    "mes_max": df_res["MES_mgL"].max(),
-                    "nh3_max": df_res["NH3_mgL"].max(),
-                    "met_max": df_res["Metaux_mgL"].max(),
-                    "charge_mes_an": df_res["Charge_MES_kgj"].sum() / horizon_annees,
-                    "charge_nh3_an": df_res["Charge_NH3_kgj"].sum() / horizon_annees,
-                    "charge_met_an": df_res["Charge_Metaux_kgj"].sum() / horizon_annees,
-                    "df": df_res,
-                    "df_zones_charges": df_zc
-                }
+            if len(contaminants_actifs) == 0:
+                st.warning("Ajoutez au moins un contaminant dans l'onglet 1.")
+            else:
+                with st.spinner('Calcul hydraulique et bilan de masse en cours...'):
+                    df_res, jours_debord, df_zc = run_simulation(
+                        years=horizon_annees,
+                        df_zones=edited_zones,
+                        df_cap=edited_cap,
+                        contaminants_list=contaminants_actifs,
+                        start_year=annee_depart
+                    )
+                    kpi_cont = {}
+                    for c in contaminants_actifs:
+                        kpi_cont[c] = {
+                            "max_mgL": float(df_res[f"CONC_{c}"].max()),
+                            "charge_an": float(df_res[f"CHARGE_{c}"].sum() / horizon_annees),
+                            "seuil": seuils_cont.get(c, 0.0)
+                        }
+                    st.session_state['main_results'] = {
+                        "vol_max": df_res["Volume"].max(),
+                        "vol_moy_an": df_res["Traitement"].sum() / horizon_annees,
+                        "jours_debord": jours_debord,
+                        "surface_fin_ha": df_res["Surface_Totale_ha"].iloc[-1],
+                        "cap_fin": df_res["Capacite_Active"].iloc[-1],
+                        "contaminants": list(contaminants_actifs),
+                        "kpi_cont": kpi_cont,
+                        "df": df_res,
+                        "df_zones_charges": df_zc
+                    }
         
         res = st.session_state['main_results']
         if res:
@@ -464,48 +452,36 @@ with tab_bilan:
         if res:
             df = res['df']
             df_zc = res['df_zones_charges']
+            conts = res['contaminants']
             
             st.markdown("#### 🧪 Concentrations dans le bassin (mg/L) — Mélange complet (CSTR)")
-            param_choix = st.selectbox(
-                "Sélectionner le contaminant à visualiser",
-                ["MES", "NH₃-N", "Métaux totaux"]
-            )
+            param_choix = st.selectbox("Sélectionner le contaminant à visualiser", conts)
             
-            if param_choix == "MES":
-                col_c, col_q, seuil_val, couleur = "MES_mgL", "Charge_MES_kgj", lim_mes, "#e67e22"
-            elif param_choix == "NH₃-N":
-                col_c, col_q, seuil_val, couleur = "NH3_mgL", "Charge_NH3_kgj", lim_nh3, "#9b59b6"
-            else:
-                col_c, col_q, seuil_val, couleur = "Metaux_mgL", "Charge_Metaux_kgj", lim_met, "#c0392b"
+            col_c = f"CONC_{param_choix}"
+            col_q = f"CHARGE_{param_choix}"
+            seuil_val = res['kpi_cont'][param_choix]['seuil']
             
             fig_c = go.Figure()
-            fig_c.add_trace(go.Scatter(x=df["Date"], y=df[col_c], name=f"{param_choix} (mg/L)", line=dict(color=couleur)))
-            fig_c.add_hline(y=seuil_val, line_color="red", line_dash="dash", annotation_text=f"Seuil ({seuil_val} mg/L)")
-            fig_c.update_layout(height=360, title=f"Concentration {param_choix} dans le bassin (mg/L)", margin=dict(l=20, r=20, t=40, b=20))
+            fig_c.add_trace(go.Scatter(x=df["Date"], y=df[col_c], name=f"{param_choix} (mg/L)", line=dict(color="#2980b9")))
+            if seuil_val > 0:
+                fig_c.add_hline(y=seuil_val, line_color="red", line_dash="dash", annotation_text=f"Seuil ({seuil_val} mg/L)")
+            fig_c.update_layout(height=350, title=f"Concentration {param_choix} dans le bassin (mg/L)", margin=dict(l=20, r=20, t=40, b=20))
             st.plotly_chart(fig_c, use_container_width=True)
             
             st.markdown(f"#### 🏭 Charge massique envoyée à l'usine de traitement ({param_choix}, kg/jour)")
             fig_q = go.Figure()
             fig_q.add_trace(go.Scatter(x=df["Date"], y=df[col_q], name=f"Charge {param_choix} (kg/j)", line=dict(color="#2c3e50"), fill='tozeroy', opacity=0.35))
-            fig_q.update_layout(height=320, title=f"Charge quotidienne entrante à l'usine — {param_choix} (kg/j)", margin=dict(l=20, r=20, t=40, b=20))
+            fig_q.update_layout(height=310, title=f"Charge quotidienne entrante à l'usine — {param_choix} (kg/j)", margin=dict(l=20, r=20, t=40, b=20))
             st.plotly_chart(fig_q, use_container_width=True)
             
             st.divider()
             st.markdown("#### 📊 Répartition annuelle moyenne des apports de masse par secteur")
-            c_tbl, c_bar = st.columns([1.2, 1.8])
+            c_tbl, c_bar = st.columns([1.3, 1.7])
             with c_tbl:
-                st.dataframe(
-                    df_zc.style.format({
-                        "MES (kg/an)": "{:,.0f}",
-                        "NH₃-N (kg/an)": "{:,.0f}",
-                        "Métaux (kg/an)": "{:,.1f}",
-                    }),
-                    use_container_width=True,
-                    hide_index=True
-                )
+                fmt_dict = {f"{c} (kg/an)": "{:,.1f}" for c in conts}
+                st.dataframe(df_zc.style.format(fmt_dict), use_container_width=True, hide_index=True)
             with c_bar:
-                col_bar = "MES (kg/an)" if param_choix == "MES" else ("NH₃-N (kg/an)" if param_choix == "NH₃-N" else "Métaux (kg/an)")
-                fig_pie = go.Figure(go.Pie(labels=df_zc["Secteur"], values=df_zc[col_bar], hole=0.4))
+                fig_pie = go.Figure(go.Pie(labels=df_zc["Secteur"], values=df_zc[f"{param_choix} (kg/an)"], hole=0.4))
                 fig_pie.update_layout(height=300, title=f"Part de chaque secteur — {param_choix}", margin=dict(l=10, r=10, t=40, b=10))
                 st.plotly_chart(fig_pie, use_container_width=True)
         else:
@@ -527,6 +503,7 @@ with tab_bilan:
                     years=mc_years,
                     df_zones=edited_zones,
                     df_cap=edited_cap,
+                    contaminants_list=contaminants_actifs,
                     start_year=annee_depart
                 )
                 sims_vols.append(df_mc["Volume"].values)
@@ -580,7 +557,7 @@ with tab_bilan:
                     <div class="report-box"><div class="report-label">Horizon</div><div class="report-value">{annee_depart} – {annee_depart + horizon_annees} <span class="report-unit">({horizon_annees} ans)</span></div></div>
                     <div class="report-box"><div class="report-label">Vol. Min Hiver</div><div class="report-value">{vol_min:,.0f} <span class="report-unit">m³</span></div></div>
                     <div class="report-box"><div class="report-label">Seuil Débordement</div><div class="report-value">{seuil_debordement:,.0f} <span class="report-unit">m³</span></div></div>
-                    <div class="report-box"><div class="report-label">Nb. Zones actives</div><div class="report-value">{len(edited_zones)} <span class="report-unit">zones</span></div></div>
+                    <div class="report-box"><div class="report-label">Zones / Contaminants</div><div class="report-value">{len(edited_zones)} zones | {len(res['contaminants'])} param.</div></div>
                     <div class="report-box"><div class="report-label">Fonte Neige</div><div class="report-value">{melt_rate} <span class="report-unit">mm/°C/j</span></div></div>
                     <div class="report-box"><div class="report-label">Période Traitement</div><div class="report-value">{debut_trait_nom} - {fin_trait_nom}</div></div>
                 </div>
@@ -599,14 +576,12 @@ with tab_bilan:
                 st.markdown(html_res, unsafe_allow_html=True)
 
                 st.markdown("**3. RÉSULTATS QUALITÉ & CHARGES À L'USINE**")
-                html_qual = f"""
-                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                    <div class="report-box"><div class="report-label">MES (Max / Moy. an)</div><div class="report-value">{res['mes_max']:.1f} <span class="report-unit">mg/L</span> | {res['charge_mes_an']:,.0f} <span class="report-unit">kg/an</span></div></div>
-                    <div class="report-box"><div class="report-label">NH₃-N (Max / Moy. an)</div><div class="report-value">{res['nh3_max']:.1f} <span class="report-unit">mg/L</span> | {res['charge_nh3_an']:,.0f} <span class="report-unit">kg/an</span></div></div>
-                    <div class="report-box"><div class="report-label">Métaux (Max / Moy. an)</div><div class="report-value">{res['met_max']:.2f} <span class="report-unit">mg/L</span> | {res['charge_met_an']:,.0f} <span class="report-unit">kg/an</span></div></div>
-                </div>
-                """
-                st.markdown(html_qual, unsafe_allow_html=True)
+                cards_html = ""
+                for c in res['contaminants']:
+                    info = res['kpi_cont'][c]
+                    border_col = "#dc3545" if (info['seuil'] > 0 and info['max_mgL'] > info['seuil']) else "#198754"
+                    cards_html += f"""<div class="report-box" style="border-left: 5px solid {border_col}"><div class="report-label">{c} (Seuil: {info['seuil']} mg/L)</div><div class="report-value">{info['max_mgL']:.2f} <span class="report-unit">mg/L max</span> | {info['charge_an']:,.1f} <span class="report-unit">kg/an</span></div></div>"""
+                st.markdown(f"""<div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">{cards_html}</div>""", unsafe_allow_html=True)
 
                 if st.session_state['mc_done']:
                     st.divider()
@@ -665,5 +640,4 @@ with tab_idf:
         k1.metric("Surface Totale", f"{res_idf['Ha'].sum():.2f} ha")
         k2.metric("Débit Pointe Total", f"{res_idf['Q_Pointe_m3s'].sum():.3f} m³/s")
         k3.metric("Volume 24h", f"{res_idf['Vol_24h_m3'].sum():.0f} m³", delta_color="inverse")
-
   
