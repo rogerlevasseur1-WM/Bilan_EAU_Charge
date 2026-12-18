@@ -485,4 +485,4 @@ with tab_idf:
         k1, k2, k3 = st.columns(3)
         k1.metric("Surface Totale", f"{res_idf['Ha'].sum():.2f} ha")
         k2.metric("Débit Pointe Total", f"{res_idf['Q_Pointe_m3s'].sum():.3f} m³/s")
-        k3.metric("Volume 24h", f"{res_idf['Vol_24h_m3'].sum():.0f} m³", delta_color=
+        k3.metric("Volume 24h", f"{res_idf['Vol_24h_m3'].sum():.0f} m³", delta_color="inverse")
