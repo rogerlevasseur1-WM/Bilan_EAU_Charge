@@ -59,15 +59,16 @@ with st.sidebar:
     st.markdown("---")
     st.header("💾 Projet (Excel)")
 
-uploaded_xlsx = st.file_uploader("Charger un projet (.xlsx)", type=["xlsx"])
-if uploaded_xlsx is not None and st.button("Appliquer le fichier chargé"):
-    try:
-        data_xls = import_project_from_excel(uploaded_xlsx)
-        st.session_state["loaded_excel"] = data_xls
-        st.success("Projet chargé ! Vérifiez les onglets.")
-        st.rerun()
-    except Exception as e:
-        st.error(f"Erreur de lecture : {e}")
+    uploaded_xlsx = st.file_uploader("Charger un projet (.xlsx)", type=["xlsx"])
+    if uploaded_xlsx is not None and st.button("Appliquer le fichier chargé"):
+         try:
+             data_xls = import_project_from_excel(uploaded_xlsx)
+             st.session_state["loaded_excel"] = data_xls
+             st.success("Projet chargé ! Vérifiez les onglets.")
+             st.rerun()
+         except Exception as e:
+             st.error(f"Erreur de lecture : {e}")
+             
     st.header("1. Paramètres du Projet")
     nom_projet = st.text_input("Nom du Projet", "Mine Site Nord")
     annee_depart = st.number_input("Année de départ", value=2026, step=1)
