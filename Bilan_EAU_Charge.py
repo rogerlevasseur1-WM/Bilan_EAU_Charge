@@ -423,7 +423,7 @@ with tab_bilan:
         fig_evol.update_yaxes(title_text="Capacité traitement (m³/j)", secondary_y=True)
         st.plotly_chart(fig_evol, use_container_width=True)
 
-      st.divider()
+        st.divider()
         st.markdown("#### 💾 Sauvegarder la configuration du projet")
         meta_export = {
             "nom_projet": nom_projet,
